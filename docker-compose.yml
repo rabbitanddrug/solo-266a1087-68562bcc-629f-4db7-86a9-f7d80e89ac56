@@ -1,0 +1,30 @@
+services:
+  piece-line:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: piece-line-wal:latest
+    container_name: piece-line
+    # 样例需要在半写强退后由脚本显式 `docker compose restart` 挂原卷重启；
+    # 不设置自动重启策略，保证崩溃现场（半帧 WAL）保留到第一次恢复。
+    restart: "no"
+    ports:
+      - "8000:8000"
+    environment:
+      DATA_DIR: /data
+      FLASK_HOST: 0.0.0.0
+      FLASK_PORT: "8000"
+      # 开启 /api/debug/crash-half-undo，供 samples/docker_demo.sh 复现半写强退
+      FAULT_INJECTION: "1"
+    volumes:
+      - wal-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3).status==200 else 1)"]
+      interval: 2s
+      timeout: 3s
+      start_period: 4s
+      retries: 30
+
+volumes:
+  wal-data:
+    name: piece-line-wal-data

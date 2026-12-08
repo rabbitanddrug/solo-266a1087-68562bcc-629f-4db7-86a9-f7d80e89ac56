@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>单线计件 · WAL 班产量台账</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">⚙</span>
+    <div>
+      <h1>单线计件页 <span class="sub">Flask · 本地 WAL · 落盘才确认</span></h1>
+      <div class="meta">
+        <span id="health-pill" class="pill pill-unknown">连接中…</span>
+        <span class="mono" id="wal-path">WAL：—</span>
+        <span class="mono" id="pid-line"></span>
+      </div>
+    </div>
+  </div>
+  <div class="active-banner">
+    <div class="active-label">当前计入班号（报件归此班，按落盘顺序）</div>
+    <div class="active-no" id="active-no">—</div>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- 字节与恢复指标 -->
+  <section class="tiles" aria-label="WAL 字节指标">
+    <div class="tile tile-highlight">
+      <div class="tile-label">本次启动恢复读到的字节数</div>
+      <div class="tile-value" id="recovery-read-bytes">—</div>
+      <div class="tile-sub" id="recovery-detail">恢复统计加载中</div>
+    </div>
+    <div class="tile">
+      <div class="tile-label">最近一次确认写入数据卷字节</div>
+      <div class="tile-value" id="last-write-bytes">—</div>
+      <div class="tile-sub" id="last-write-detail">每次写 WAL 并 fsync 后返回实际字节</div>
+    </div>
+    <div class="tile">
+      <div class="tile-label">本进程累计写入字节</div>
+      <div class="tile-value" id="total-write-bytes">—</div>
+      <div class="tile-sub mono" id="wal-size">WAL 文件大小 —</div>
+    </div>
+    <div class="tile">
+      <div class="tile-label">班单 / 换班分界 / 合并</div>
+      <div class="tile-value" id="counts">—</div>
+      <div class="tile-sub" id="seq-detail">WAL 序号 —</div>
+    </div>
+  </section>
+
+  <div class="grid">
+    <!-- 左：操作 -->
+    <div class="col-actions">
+      <section class="card">
+        <h2>① 开首班 / 换班</h2>
+        <p class="hint">产线不停：换班即新开一张班单，后续报件按 WAL 落盘顺序归入新班。</p>
+        <form id="form-open" class="form-row">
+          <input name="shift_no" placeholder="首张班号，如 S00" required maxlength="40">
+          <button type="submit" class="btn btn-secondary">开首班</button>
+        </form>
+        <form id="form-change" class="form-row">
+          <input name="new_shift_no" placeholder="新班号，如 S02（误点的那个号）" required maxlength="40">
+          <button type="submit" class="btn btn-primary">确认换班</button>
+        </form>
+      </section>
+
+      <section class="card">
+        <h2>② 报件数</h2>
+        <p class="hint">不指定班号：请求在写 WAL 的临界区内按当时当前班归班，每笔只计入一班。</p>
+        <form id="form-report" class="form-row">
+          <input name="qty" type="number" min="1" max="1000000" step="1" placeholder="件数，如 24" required>
+          <input name="ref" placeholder="备注/流水号（可选）" maxlength="80">
+          <button type="submit" class="btn btn-primary">报件并落盘</button>
+        </form>
+        <div class="form-result" id="report-result"></div>
+      </section>
+
+      <section class="card card-danger">
+        <h2>③ 撤销误开的换班（只合并分界两侧）</h2>
+        <p class="hint">
+          填写<b>误点换班时新开的班号</b>（例如 S02）。系统找到创建它的那条分界，
+          只合并「前班 + 误开班」两张原班单；即使之后已正常换班（如 S03）也不受影响。
+          用两张原班单号都能查到前班号与合并产量；重复撤销幂等，不再加数。
+        </p>
+        <form id="form-undo" class="form-row">
+          <input name="shift_no" placeholder="误开的班号，如 S02" required maxlength="40">
+          <button type="submit" class="btn btn-danger">撤销该次换班</button>
+        </form>
+        <div class="form-result" id="undo-result"></div>
+      </section>
+
+      <section class="card card-fault" id="fault-card" hidden>
+        <h2>④ 样例故障注入：撤销半写时强退</h2>
+        <p class="hint">
+          仅在 <code>FAULT_INJECTION=1</code> 的样例环境出现。对指定误开班号构造一笔
+          MERGE 帧，只写一半字节后立即 SIGKILL 服务。请用
+          <code>samples/docker_demo.sh</code> 或 <code>samples/run_local.sh</code>
+          自动挂原卷重启并核对。
+        </p>
+        <form id="form-crash" class="form-row">
+          <input name="shift_no" placeholder="要制造半写撤销的误开班号，如 T02" required maxlength="40">
+          <button type="submit" class="btn btn-danger">写半笔并强退服务</button>
+        </form>
+        <div class="form-result" id="crash-result">触发后本页与服务连接会中断，属预期；重启后刷新即可看到原两班仍在。</div>
+      </section>
+
+      <section class="card">
+        <h2>本地样例复现</h2>
+        <pre class="codeblock"># Docker Compose（推荐）
+./samples/docker_demo.sh
+
+# 无 Docker 时：本机建 venv 跑同一套端到端复现
+./samples/run_local.sh
+
+# 或仅对已启动的栈分步执行
+python3 samples/reproduce.py scenario-a --base-url http://127.0.0.1:8000</pre>
+      </section>
+    </div>
+
+    <!-- 右：查询 -->
+    <div class="col-query">
+      <section class="card">
+        <h2>按班号查产量</h2>
+        <form id="form-query" class="form-row">
+          <input name="shift_no" placeholder="输入班号，如 S01 / S02" required maxlength="40">
+          <button type="submit" class="btn btn-primary">查询</button>
+        </form>
+        <div id="query-result" class="query-result">
+          <div class="empty">输入班号查询：可查前班号、本班直接产量、合并后产量与合并明细。</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>WAL 确认写入流水 <span class="muted">（最近 30 条）</span></h2>
+        <div class="table-wrap">
+          <table class="data-table" id="write-table">
+            <thead>
+              <tr><th>WAL 序号</th><th>操作</th><th>目标/说明</th><th class="num">实际字节</th><th>时间(UTC)</th></tr>
+            </thead>
+            <tbody><tr><td colspan="5" class="empty">暂无写入</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <section class="card">
+    <h2>全部班单产量 <span class="muted">（点击班号可查询；合并班的“合并产量”为两侧之和）</span></h2>
+    <div class="table-wrap">
+      <table class="data-table" id="shifts-table">
+        <thead>
+          <tr>
+            <th>班号</th><th>状态</th><th>前班号</th><th>后班号</th>
+            <th class="num">本班直接产量</th><th class="num">合并后产量</th>
+            <th>合并明细</th><th>件数条目</th><th></th>
+          </tr>
+        </thead>
+        <tbody><tr><td colspan="9" class="empty">加载中…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>撤销 / 合并记录</h2>
+    <div class="table-wrap">
+      <table class="data-table" id="merges-table">
+        <thead>
+          <tr><th>合并ID</th><th>被撤销分界</th><th>前班</th><th>误开班</th>
+              <th class="num">前班产量</th><th class="num">误开班产量</th><th class="num">合并产量</th><th>WAL序号</th><th>时间(UTC)</th></tr>
+        </thead>
+        <tbody><tr><td colspan="9" class="empty">暂无撤销合并</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer class="footer">
+    数据只写入挂载数据卷的 <code>wal.log</code>（帧 + CRC32 + fsync）。
+    半写尾部在启动恢复时校验并截断；重复撤销幂等。详见 <code>README.md</code> 与 <code>samples/</code>。
+  </footer>
+</main>
+
+<div id="toast-host" class="toast-host"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
