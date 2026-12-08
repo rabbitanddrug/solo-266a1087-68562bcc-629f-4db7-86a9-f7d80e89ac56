@@ -69,27 +69,53 @@
   }
 
   // --------------------------------------------------------------- 渲染
+  function renderHealth(stats) {
+    const health = stats.health || {};
+    const banner = $("#write-banner");
+    const pill = $("#health-pill");
+    const reason = health.blocked_reason || "";
+    if (health.writable === false) {
+      banner.hidden = false;
+      $("#write-banner-reason").textContent = reason;
+      pill.className = "pill pill-warn";
+      pill.textContent = "写入已暂停（可查询）";
+    } else if (health.blocked_reason) {
+      banner.hidden = false;
+      $("#write-banner-reason").textContent = health.blocked_reason;
+      pill.className = "pill pill-warn";
+      pill.textContent = "写入受限";
+    } else {
+      banner.hidden = true;
+      pill.className = "pill pill-ok";
+      pill.textContent = "服务正常 · 已连接";
+    }
+    if (health.repair_count) {
+      const sub = $("#recovery-detail");
+      sub.textContent += " · 同进程修复 " + health.repair_count + " 次";
+    }
+  }
+
   function renderStats(stats) {
     $("#active-no").textContent = stats.active || "（尚未开班）";
     $("#wal-path").textContent = "WAL：" + stats.wal_path;
     $("#pid-line").textContent = "pid " + stats.pid;
 
-    const healthPill = $("#health-pill");
-    healthPill.className = "pill pill-ok";
-    healthPill.textContent = "服务正常 · 已连接";
+    renderHealth(stats);
 
     const rec = stats.recovery || {};
     $("#recovery-read-bytes").textContent = fmtBytes(rec.read_bytes);
     $("#recovery-detail").textContent =
       "读到 " + fmtInt(rec.read_bytes) + " 字节 · 有效帧 " + (rec.valid_frames || 0) +
-      " 条" + (rec.tail_truncated_bytes ? " · 截断半写尾部 " + fmtBytes(rec.tail_truncated_bytes) : " · 无半写尾部");
+      " 条 · 提交边界 " + fmtBytes(rec.committed_bytes) +
+      (rec.tail_truncated_bytes ? " · 截断未确认尾部 " + fmtBytes(rec.tail_truncated_bytes) : " · 无未确认尾部");
 
     $("#last-write-bytes").textContent = fmtBytes(stats.write && stats.write.last_bytes);
     $("#last-write-detail").textContent = stats.write && stats.write.last_bytes
-      ? "最近一帧实际写入 " + fmtInt(stats.write.last_bytes) + " 字节，已 fsync 落盘确认"
+      ? "最近一帧实际写入 " + fmtInt(stats.write.last_bytes) + " 字节，已 fsync 并提交确认"
       : "本进程尚无确认写入";
     $("#total-write-bytes").textContent = fmtBytes(stats.write && stats.write.process_total_bytes);
-    $("#wal-size").textContent = "WAL 文件当前大小 " + fmtBytes(stats.wal_size_bytes);
+    $("#wal-size").textContent = "WAL 文件当前大小 " + fmtBytes(stats.wal_size_bytes) +
+      (stats.wal_uncommitted_bytes ? "（未确认 " + fmtBytes(stats.wal_uncommitted_bytes) + "）" : "");
 
     $("#counts").textContent = stats.shift_count + " / " + stats.boundary_count + " / " + stats.merge_count;
     $("#seq-detail").textContent = "WAL 已确认序号 " + stats.seq + " · 启动于 " + fmtTime(stats.started_at);
@@ -105,10 +131,12 @@
       tbody.textContent = "";
       recent.slice(0, 30).forEach((w) => {
         const tr = document.createElement("tr");
-        [String(w.seq), w.type, w.label || "", fmtInt(w.bytes), fmtTime(w.ts)].forEach((txt, i) => {
+        const label = (w.ok === false ? "失败未确认：" : "") + (w.label || "");
+        [String(w.seq), w.type, label, fmtInt(w.bytes), fmtTime(w.ts)].forEach((txt, i) => {
           const td = document.createElement("td");
           td.textContent = txt;
           if (i === 3) td.className = "num";
+          if (w.ok === false) { td.style.color = "var(--danger)"; }
           tr.appendChild(td);
         });
         tbody.appendChild(tr);
@@ -330,6 +358,7 @@
       } catch (e) {
         if (boxId) setResult($(boxId), "err", "操作失败：" + e.message);
         toast(e.message, "err");
+        if (e.status === 503) await refresh();  // 同步顶部横幅里的拒写原因
       } finally {
         btn.disabled = false;
         btn.textContent = old;
@@ -408,6 +437,34 @@
       await refresh();
       if (targetNo) doQuery(targetNo);
     });
+
+  // 故障注入：让下一笔写入写到一半报错（服务不退出），以及“存储恢复（不重启）”
+  $("#form-fault").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const no = $("#form-fault").elements.shift_no.value.trim();
+    const box = $("#fault-result");
+    try {
+      const data = await api("/api/debug/fault", {
+        method: "POST", body: { mode: "half_write", shift_no: no || null },
+      });
+      setResult(box, "warn", "已武装：" + (data.message || "") +
+        " 现在提交一次换班即可看到写入失败，页面将显示拒写原因。");
+    } catch (e) {
+      setResult(box, "err", "注入失败：" + e.message);
+    }
+  });
+
+  $("#form-fault-recover").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const box = $("#fault-result");
+    try {
+      const data = await api("/api/debug/clear-fault", { method: "POST", body: {} });
+      setResult(box, "ok", data.message || "故障已解除");
+      await refresh();
+    } catch (e) {
+      setResult(box, "err", "解除失败：" + e.message);
+    }
+  });
 
   // 查询表单单独绑定（上面的 bindForm 不适用其返回渲染）
   $("#form-query").addEventListener("submit", (ev) => {

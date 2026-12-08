@@ -80,6 +80,8 @@ def create_app(data_dir: str | None = None, fault_injection: bool | None = None)
             "fault_injection": s.fault_injection,
             "active": s.state["active"],
             "recovery_read_bytes": s.recovery.read_bytes,
+            "writable": s.write_blocked_reason() is None,
+            "blocked_reason": s.write_blocked_reason(),
         })
 
     @app.get("/api/stats")
@@ -146,5 +148,25 @@ def create_app(data_dir: str | None = None, fault_injection: bool | None = None)
         # 该调用不会返回：服务在半笔写入后被 SIGKILL。
         store_of().debug_crash_half_undo(target)
         return jsonify({"ok": True}), 200  # pragma: no cover
+
+    @app.post("/api/debug/crash")
+    def api_debug_crash_plain():
+        """仅 FAULT_INJECTION=1：立即 SIGKILL（不写半帧），用于强退持久性样例。"""
+        store_of().debug_crash()
+        return jsonify({"ok": True}), 200  # pragma: no cover
+
+    @app.post("/api/debug/fault")
+    def api_debug_fault():
+        """仅 FAULT_INJECTION=1：让下一笔写入在写到一半时报错（不杀进程）。"""
+        p = _payload()
+        mode = p.get("mode") or "half_write"
+        target = p.get("shift_no") or p.get("新班号") or p.get("target_shift_no")
+        result = store_of().debug_fault(mode, shift_no=target)
+        return jsonify(result), 200
+
+    @app.post("/api/debug/clear-fault")
+    def api_debug_clear_fault():
+        """仅 FAULT_INJECTION=1：解除故障注入，等价于存储恢复（不重启进程）。"""
+        return jsonify(store_of().clear_write_fault()), 200
 
     return app

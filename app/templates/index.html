@@ -26,6 +26,11 @@
 </header>
 
 <main class="layout">
+  <div id="write-banner" class="write-banner" hidden>
+    <strong>写入已暂停：</strong><span id="write-banner-reason"></span>
+    <span class="muted">已确认的班产量仍可在下方查询；存储恢复后下一次写入会自动校验并继续，无需重启。</span>
+  </div>
+
   <!-- 字节与恢复指标 -->
   <section class="tiles" aria-label="WAL 字节指标">
     <div class="tile tile-highlight">
@@ -92,16 +97,23 @@
       </section>
 
       <section class="card card-fault" id="fault-card" hidden>
-        <h2>④ 样例故障注入：撤销半写时强退</h2>
+        <h2>④ 样例故障注入：写到一半就报错 / 半写强退</h2>
         <p class="hint">
-          仅在 <code>FAULT_INJECTION=1</code> 的样例环境出现。对指定误开班号构造一笔
-          MERGE 帧，只写一半字节后立即 SIGKILL 服务。请用
-          <code>samples/docker_demo.sh</code> 或 <code>samples/run_local.sh</code>
-          自动挂原卷重启并核对。
+          仅在 <code>FAULT_INJECTION=1</code> 的样例环境出现。可让下一笔写入（可指定换班新班号）
+          只写半帧后报错（服务继续运行），用于复现“写失败的换班在重启前后都不能开出新班”；
+          也可对指定误开班号构造半笔 MERGE 后立即 SIGKILL。
         </p>
+        <form id="form-fault" class="form-row">
+          <input name="shift_no" placeholder="注入失败的换班新班号（可留空）" maxlength="40">
+          <button type="submit" class="btn btn-danger">让下一笔写入半写失败</button>
+        </form>
+        <form id="form-fault-recover" class="form-row">
+          <button type="submit" class="btn btn-secondary">解除故障（等价存储恢复，不重启）</button>
+        </form>
+        <div class="form-result" id="fault-result">写入失败后页面会提示拒写原因；存储恢复后可直接重试。</div>
         <form id="form-crash" class="form-row">
           <input name="shift_no" placeholder="要制造半写撤销的误开班号，如 T02" required maxlength="40">
-          <button type="submit" class="btn btn-danger">写半笔并强退服务</button>
+          <button type="submit" class="btn btn-danger">写半笔 MERGE 并强退服务</button>
         </form>
         <div class="form-result" id="crash-result">触发后本页与服务连接会中断，属预期；重启后刷新即可看到原两班仍在。</div>
       </section>
